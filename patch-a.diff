@@ -1,0 +1,83 @@
+diff --git a/apps/desktop/src/components/pane-shell/tree/renderer/drag-session.ts b/apps/desktop/src/components/pane-shell/tree/renderer/drag-session.ts
+index 826f15d4..3760fa69 100644
+--- a/apps/desktop/src/components/pane-shell/tree/renderer/drag-session.ts
++++ b/apps/desktop/src/components/pane-shell/tree/renderer/drag-session.ts
+@@ -558,7 +558,13 @@ export function startPaneDrag(
+ 
+       const stack = strip ? slotBefore(strip.slots, x, moving) : undefined
+ 
+-      const pos: DropPosition = stack
++      // Previews always STACK — collapse any edge position to the tab strip so
++      // they never split into their own zone (matches the store gate in
++      // moveTreePanes). Keeps the drag highlight honest: no split hint for
++      // preview panes.
++      const anyPreview = moving.some(id => id.startsWith('preview-tile:'))
++
++      const pos: DropPosition = stack || anyPreview
+         ? 'center'
+         : groupIds.length === 1 && groupId
+           ? subZonePosition(zones, groupId, x, y)
+diff --git a/apps/desktop/src/components/pane-shell/tree/store.ts b/apps/desktop/src/components/pane-shell/tree/store.ts
+index dca7d28a..a3ed41dc 100644
+--- a/apps/desktop/src/components/pane-shell/tree/store.ts
++++ b/apps/desktop/src/components/pane-shell/tree/store.ts
+@@ -1140,12 +1140,30 @@ function adoptContributedPanes(): void {
+     const dock = dataOf(pane.id)?.dock
+     const placement = placementOf(pane.id) ?? 'right'
+ 
+-    const anchor =
+-      (dock && allPaneIds(next).includes(dock.pane) ? dock.pane : undefined) ??
+-      allPaneIds(next).find(id => id !== pane.id && placementOf(id) === placement) ??
+-      mainId
++    // File previews (preview-tile:*) stack as tabs in the right rail rather than
++    // each docking its own split zone beside main. When one preview is already
++    // in the tree, anchor the new preview to that preview's group and insert at
++    // 'center' so it joins the same tab strip (see the `pos` selection below).
++    let target: string | undefined
++    let pos: DropPosition | undefined
++
++    const existingPreview = pane.id.startsWith('preview-tile:')
++      ? allPaneIds(next).find(id => id !== pane.id && id.startsWith('preview-tile:'))
++      : undefined
++
++    if (existingPreview) {
++      target = findGroupOfPane(next, existingPreview)?.id
++      pos = 'center'
++    }
+ 
+-    const target = findGroupOfPane(next, anchor ?? '')?.id
++    if (!target) {
++      const anchor =
++        (dock && allPaneIds(next).includes(dock.pane) ? dock.pane : undefined) ??
++        allPaneIds(next).find(id => id !== pane.id && placementOf(id) === placement) ??
++        mainId
++      target = findGroupOfPane(next, anchor ?? '')?.id
++      pos = dock?.pos
++    }
+ 
+     if (target) {
+       // Whether the DESTINATION zone's header was explicitly hidden, read
+@@ -1161,7 +1179,7 @@ function adoptContributedPanes(): void {
+           next,
+           target,
+           pane.id,
+-          dock?.pos ?? 'center',
++          pos ?? 'center',
+           dock?.before,
+           false,
+           recalledEdgeWeights(pane.id)
+@@ -1351,6 +1369,14 @@ export function moveTreePanes(
+     return
+   }
+ 
++  // Previews always STACK — never split into their own zone. Collapsing the
++  // drop to the target's tab strip keeps every preview in the shared right
++  // panel (VS Code-style tabs) regardless of where the user drags.
++  const anyPreview = paneIds.some(id => id.startsWith('preview-tile:'))
++  if (anyPreview) {
++    target = { groupId: target.groupId, pos: 'center', before: target.before }
++  }
++
+   const next = movePanesOp(tree, paneIds, target, activeId)
+ 
+   if (next !== tree) {
